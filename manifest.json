@@ -1,0 +1,82 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.carloj005.youtube-music",
+  "name": "YouTube Music",
+  "version": "1.0.0",
+  "author": "Carloj005",
+  "license": "MIT",
+  "description": "Control YouTube Music (Pear Desktop) in the background from the Omarchy bar: playback, seek, volume, likes, shuffle, repeat, queue editing, and live search.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "YouTube Music",
+    "description": "Background YouTube Music controller with transport, queue, and search",
+    "category": "Media",
+    "allowMultiple": false,
+    "defaultSection": "centerBegin",
+    "defaults": {
+      "apiPort": 26538,
+      "showBarTitle": false,
+      "backgroundPollingEnabled": true,
+      "pollIntervalSec": 3,
+      "artSize": 88,
+      "youtubeAccent": true
+    },
+    "schema": [
+      {
+        "key": "apiPort",
+        "type": "integer",
+        "label": "API server port",
+        "description": "Local loopback port (127.0.0.1) for Pear Desktop's API Server plugin.",
+        "min": 1024,
+        "max": 65535,
+        "step": 1,
+        "defaultValue": 26538
+      },
+      {
+        "key": "showBarTitle",
+        "type": "boolean",
+        "label": "Show track title in bar",
+        "description": "Show a compact track title beside the icon on horizontal bars.",
+        "defaultValue": false
+      },
+      {
+        "key": "backgroundPollingEnabled",
+        "type": "boolean",
+        "label": "Background status refresh",
+        "description": "Periodically poll the local YouTube Music API server (127.0.0.1) while the panel is closed.",
+        "defaultValue": true
+      },
+      {
+        "key": "pollIntervalSec",
+        "type": "integer",
+        "label": "Refresh interval (seconds)",
+        "description": "How often to poll the local API server in the background when enabled.",
+        "min": 2,
+        "max": 30,
+        "step": 1,
+        "defaultValue": 3
+      },
+      {
+        "key": "artSize",
+        "type": "integer",
+        "label": "Album art size",
+        "min": 56,
+        "max": 128,
+        "step": 8,
+        "defaultValue": 88
+      },
+      {
+        "key": "youtubeAccent",
+        "type": "boolean",
+        "label": "YouTube Music accent",
+        "description": "Use YouTube Music red for active highlights instead of the theme accent.",
+        "defaultValue": true
+      }
+    ]
+  }
+}
