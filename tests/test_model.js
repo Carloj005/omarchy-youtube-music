@@ -332,16 +332,24 @@ async function testPythonHelperWithMockApi() {
   }
 
   // 1. Test setup-background (without restart) including high-entropy client ID,
-  // legacy client cleanup, 0600 permissions, and symlink refusal.
-  fs.writeFileSync(cfgPath, JSON.stringify({
+  // legacy client cleanup, 0600 config/backup permissions, 0700 directory tightening,
+  // and symlink refusal.
+  const preSetupConfig = JSON.stringify({
     "window-maximized": true,
     options: { tray: false, appVisible: true, resumeOnStart: true },
     plugins: {
       sponsorblock: { enabled: true },
       "do-not-track": { enabled: true },
-      "api-server": { enabled: false, authorizedClients: ["omarchy-ytm-panel"] }
+      "api-server": {
+        enabled: false,
+        secret: "existing-secret-token-1234567890",
+        authorizedClients: ["omarchy-ytm-panel"]
+      }
     }
-  }, null, "\t"));
+  }, null, "\t");
+  fs.chmodSync(cfgDir, 0o755);
+  fs.writeFileSync(cfgPath, preSetupConfig, { mode: 0o644 });
+  fs.chmodSync(cfgPath, 0o644);
 
   const setupOut = await runHelper(["--port", "26539", "setup-background"]);
   assert.strictEqual(setupOut.configured, true);
@@ -354,11 +362,66 @@ async function testPythonHelperWithMockApi() {
   assert.strictEqual(updatedCfg.plugins["api-server"].hostname, "127.0.0.1");
   assert.strictEqual(updatedCfg.plugins["api-server"].port, 26539);
   assert.strictEqual(updatedCfg.plugins["api-server"].authStrategy, "AUTH_AT_FIRST");
+  assert.strictEqual(updatedCfg.plugins["api-server"].secret, "existing-secret-token-1234567890");
   const authClients = updatedCfg.plugins["api-server"].authorizedClients;
   assert(!authClients.includes("omarchy-ytm-panel"), "Must remove legacy predictable client ID");
   const generatedClientId = authClients.find((c) => /^omarchy-ytm-[0-9a-f]{32}$/.test(c));
   assert(generatedClientId, `Expected 128-bit random client ID, got: ${JSON.stringify(authClients)}`);
+  assert.strictEqual(fs.statSync(cfgDir).mode & 0o777, 0o700, "config directory must be tightened to 0700");
   assert.strictEqual(fs.statSync(cfgPath).mode & 0o777, 0o600, "config.json must be 0600");
+  const cfgEntries = fs.readdirSync(cfgDir);
+  const backupFiles = cfgEntries.filter((name) => name.startsWith("config.json.bak."));
+  assert.strictEqual(backupFiles.length, 1, `Expected one timestamped backup, found: ${JSON.stringify(backupFiles)}`);
+  assert(!cfgEntries.some((name) => name.startsWith(".ytm-")), `Leftover temp files in config dir: ${JSON.stringify(cfgEntries)}`);
+  const backupPath = path.join(cfgDir, backupFiles[0]);
+  assert.strictEqual(fs.statSync(backupPath).mode & 0o777, 0o600, "config backup must be 0600");
+  assert.strictEqual(fs.readFileSync(backupPath, "utf8"), preSetupConfig, "config backup must preserve pre-setup contents");
+
+  // Verify copy_file_private enforces 0700 dir and 0600 backup mode BEFORE writing any bytes
+  await execFileAsync("python3", ["-c", `
+import importlib.util, os, shutil, sys, tempfile
+spec = importlib.util.spec_from_file_location("ytm_ctl", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+with tempfile.TemporaryDirectory() as root:
+    d = os.path.join(root, "YouTube Music")
+    os.mkdir(d, 0o755)
+    os.chmod(d, 0o755)
+    src = os.path.join(d, "config.json")
+    dst = os.path.join(d, "config.json.bak.1")
+    with open(src, "w", encoding="utf-8") as fh:
+        fh.write('{"secret":"super-secret-value"}')
+    os.chmod(src, 0o644)
+
+    observed = {}
+    orig_copy = shutil.copyfileobj
+    def checked_copy(fsrc, fdst, *a, **kw):
+        observed["dir_mode"] = os.stat(d).st_mode & 0o777
+        st = os.fstat(fdst.fileno())
+        observed["dst_mode"] = st.st_mode & 0o777
+        observed["dst_size_before_write"] = st.st_size
+        return orig_copy(fsrc, fdst, *a, **kw)
+
+    shutil.copyfileobj = checked_copy
+    try:
+        mod.copy_file_private(src, dst)
+    finally:
+        shutil.copyfileobj = orig_copy
+
+    assert observed["dir_mode"] == 0o700, f"expected 0700 dir before write, got {oct(observed['dir_mode'])}"
+    assert observed["dst_mode"] == 0o600, f"expected 0600 backup before write, got {oct(observed['dst_mode'])}"
+    assert observed["dst_size_before_write"] == 0, f"expected empty backup before write, got {observed['dst_size_before_write']}"
+    assert (os.stat(dst).st_mode & 0o777) == 0o600, "final backup must be 0600"
+
+    sym_dst = os.path.join(d, "config.json.bak.sym")
+    os.symlink(src, sym_dst)
+    try:
+        mod.copy_file_private(src, sym_dst)
+        raise AssertionError("expected symlink destination refusal")
+    except OSError as exc:
+        assert "refusing_symlink_target" in str(exc)
+`, HELPER], { env, encoding: "utf8" });
 
   // Symlink target must be refused
   const symDir = path.join(tmpRoot, "sym-config", "YouTube Music");

@@ -15,6 +15,7 @@ import re
 import secrets
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -63,20 +64,65 @@ def find_authorized_client_id(auth_clients):
     return ""
 
 
-def write_json_atomic_private(path, obj, indent=None):
-    """Atomically write JSON with owner-only 0600 permissions; refuse symlinks."""
-    if os.path.islink(path):
-        raise OSError("refusing_symlink_target")
-    directory = os.path.dirname(path)
+def ensure_private_dir(directory):
+    """Ensure directory exists with owner-only 0700 permissions."""
     os.makedirs(directory, mode=0o700, exist_ok=True)
     try:
         os.chmod(directory, 0o700)
     except OSError:
         pass
+
+
+def copy_file_private(src, dst):
+    """Atomically copy a regular file with owner-only 0600 permissions before writing."""
+    if os.path.islink(src) or os.path.islink(dst):
+        raise OSError("refusing_symlink_target")
+    dst_dir = os.path.dirname(dst)
+    ensure_private_dir(dst_dir)
+    open_src_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    src_fd = os.open(src, open_src_flags)
+    try:
+        if not stat.S_ISREG(os.fstat(src_fd).st_mode):
+            raise OSError("refusing_non_regular_source")
+        tmp_fd, tmp_path = tempfile.mkstemp(prefix=".ytm-bak-", dir=dst_dir)
+        try:
+            os.fchmod(tmp_fd, 0o600)
+            with os.fdopen(src_fd, "rb") as src_fh:
+                src_fd = -1
+                with os.fdopen(tmp_fd, "wb") as dst_fh:
+                    tmp_fd = -1
+                    shutil.copyfileobj(src_fh, dst_fh)
+            os.replace(tmp_path, dst)
+        finally:
+            if tmp_fd >= 0:
+                try:
+                    os.close(tmp_fd)
+                except OSError:
+                    pass
+            if os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+    finally:
+        if src_fd >= 0:
+            try:
+                os.close(src_fd)
+            except OSError:
+                pass
+
+
+def write_json_atomic_private(path, obj, indent=None):
+    """Atomically write JSON with owner-only 0600 permissions; refuse symlinks."""
+    if os.path.islink(path):
+        raise OSError("refusing_symlink_target")
+    directory = os.path.dirname(path)
+    ensure_private_dir(directory)
     fd, tmp_path = tempfile.mkstemp(prefix=".ytm-", dir=directory)
     try:
-        os.chmod(tmp_path, 0o600)
+        os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fd = -1
             if indent is not None:
                 json.dump(obj, fh, indent=indent)
                 fh.write("\n")
@@ -84,6 +130,11 @@ def write_json_atomic_private(path, obj, indent=None):
                 json.dump(obj, fh)
         os.replace(tmp_path, path)
     finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         if os.path.exists(tmp_path):
             try:
                 os.unlink(tmp_path)
@@ -680,16 +731,17 @@ def setup_background(port, restart=False):
     path = config_path()
     if os.path.islink(path):
         return {"ok": False, "error": "refusing_symlink_config"}
-    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    ensure_private_dir(os.path.dirname(path))
     cfg = read_ytm_config()
 
     if os.path.exists(path):
         backup = f"{path}.bak.{int(time.time())}"
         try:
-            shutil.copy2(path, backup)
-            os.chmod(backup, 0o600)
-        except OSError:
+            copy_file_private(path, backup)
+        except FileNotFoundError:
             pass
+        except OSError as exc:
+            return {"ok": False, "error": str(exc)}
 
     options = cfg.get("options") if isinstance(cfg.get("options"), dict) else {}
     options["tray"] = True
